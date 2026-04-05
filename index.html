@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="ms">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Misi Head-Tilting: Ialah vs Adalah</title>
+    
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/vision_bundle.js" crossorigin="anonymous"></script>
+
+    <style>
+        :root {
+            --ialah-color: #FF006E;
+            --adalah-color: #3A86FF;
+            --bg-color: #FBFAFF;
+            --text-color: #2D3436;
+        }
+
+        body {
+            font-family: 'Segoe UI', 'Comic Sans MS', sans-serif;
+            background-color: var(--bg-color);
+            margin: 0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            color: var(--text-color);
+        }
+
+        /* Container Kamera - MIRRORED */
+        #container-kamera {
+            position: relative;
+            width: 320px;
+            height: 240px;
+            margin-top: 20px;
+            border: 8px solid #DFE6E9;
+            border-radius: 20px;
+            overflow: hidden;
+            background: #2D3436;
+        }
+
+        video {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            /* KESAN CERMIN (MIRROR) */
+            transform: scaleX(-1);
+        }
+
+        /* UI Soalan */
+        #kad-soalan {
+            width: 90%;
+            max-width: 600px;
+            background: white;
+            padding: 25px;
+            border-radius: 25px;
+            box-shadow: 0 15px 35px rgba(0,0,0,0.1);
+            margin-top: 20px;
+            text-align: center;
+        }
+
+        .ayat {
+            font-size: 28px;
+            font-weight: bold;
+            margin: 20px 0;
+            color: #0984E3;
+        }
+
+        /* Indikator Kiri/Kanan */
+        .pilihan-container {
+            display: flex;
+            justify-content: space-between;
+            width: 100%;
+            max-width: 500px;
+            margin-top: 15px;
+        }
+
+        .kotak-pilihan {
+            padding: 15px 25px;
+            border-radius: 15px;
+            font-weight: 800;
+            color: white;
+            opacity: 0.2;
+            transition: all 0.2s ease;
+        }
+
+        /* Class aktif apabila kepala dicondongkan */
+        .aktif-ialah { opacity: 1; transform: scale(1.1) rotate(-5deg); background: var(--ialah-color); box-shadow: 0 0 20px var(--ialah-color); }
+        .aktif-adalah { opacity: 1; transform: scale(1.1) rotate(5deg); background: var(--adalah-color); box-shadow: 0 0 20px var(--adalah-color); }
+
+        #maklumbalas {
+            font-size: 40px;
+            font-weight: bold;
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            z-index: 10;
+            text-shadow: 2px 2px 10px rgba(0,0,0,0.2);
+            display: none;
+        }
+
+        .info-penerangan {
+            background: #F1F2F6;
+            padding: 15px;
+            border-radius: 10px;
+            margin-top: 15px;
+            display: none;
+            font-size: 16px;
+        }
+
+        button#btn-next {
+            background: #00B894;
+            color: white;
+            border: none;
+            padding: 12px 30px;
+            font-size: 18px;
+            border-radius: 50px;
+            cursor: pointer;
+            margin-top: 15px;
+            display: none;
+        }
+
+        .loading-overlay {
+            position: fixed;
+            top: 0; left: 0; width: 100%; height: 100%;
+            background: white;
+            display: flex; justify-content: center; align-items: center;
+            z-index: 100;
+        }
+    </style>
+</head>
+<body>
+
+<div id="loading" class="loading-overlay">Sila tunggu, sedang memuatkan AI...</div>
+
+<h1>🎯 Misi Head-Tilting!</h1>
+<p>Condong <b>KIRI</b> untuk <b>IALAH</b> | Condong <b>KANAN</b> untuk <b>ADALAH</b></p>
+
+<div id="container-kamera">
+    <div id="maklumbalas"></div>
+    <video id="webcam" autoplay playsinline></video>
+</div>
+
+<div class="pilihan-container">
+    <div id="ui-ialah" class="kotak-pilihan" style="background: var(--ialah-color);">⬅️ IALAH</div>
+    <div id="ui-adalah" class="kotak-pilihan" style="background: var(--adalah-color);">ADALAH ➡️</div>
+</div>
+
+<div id="kad-soalan">
+    <div id="skor-display">Markah: 0/0</div>
+    <div class="ayat" id="ayat-teks">Sila benarkan kamera...</div>
+    <div id="penerangan" class="info-penerangan"></div>
+    <button id="btn-next" onclick="seterusnya()">Seterusnya ➔</button>
+</div>
+
+<script type="module">
+    import { FaceLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/vision_bundle.js";
+
+    const video = document.getElementById("webcam");
+    const ayatTeks = document.getElementById("ayat-teks");
+    const uiIalah = document.getElementById("ui-ialah");
+    const uiAdalah = document.getElementById("ui-adalah");
+    const maklumbalas = document.getElementById("maklumbalas");
+    const penerangan = document.getElementById("penerangan");
+    const btnNext = document.getElementById("btn-next");
+    const loading = document.getElementById("loading");
+
+    let faceLandmarker;
+    let indexSoalan = 0;
+    let skor = 0;
+    let bolehJawab = true;
+
+    // --- SENARAI SOALAN ---
+    const bankSoalan = [
+        { q: "Abang saya ______ seorang doktor.", a: "ialah", p: "Gunakan 'ialah' sebelum Kata Nama (doktor)." },
+        { q: "Arahan itu ______ daripada Guru Besar.", a: "adalah", p: "Gunakan 'adalah' sebelum Kata Sendi Nama (daripada)." },
+        { q: "Tujuan kempen ini ______ untuk kebersihan.", a: "adalah", p: "Gunakan 'adalah' sebelum Kata Sendi Nama (untuk)." },
+        { q: "Harimau ______ sejenis haiwan karnivor.", a: "ialah", p: "Gunakan 'ialah' sebelum frasa nama." },
+        { q: "Berita yang tersebar itu ______ palsu.", a: "adalah", p: "Gunakan 'adalah' sebelum Kata Adjektif (palsu)." },
+        { q: "Warna kegemaran saya ______ biru muda.", a: "ialah", p: "Gunakan 'ialah' untuk menunjukkan persamaan subjek dengan frasa nama." },
+        { q: "Sumbangan itu ______ sangat bermakna.", a: "adalah", p: "Gunakan 'adalah' sebelum frasa adjektif (sangat bermakna)." },
+        { q: "Puan Siti ______ guru kelas kami.", a: "ialah", p: "Gunakan 'ialah' di hadapan frasa nama." }
+    ];
+
+    // --- SETUP AI ---
+    async function mulaAI() {
+        const filesetResolver = await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/wasm");
+        faceLandmarker = await FaceLandmarker.createFromOptions(filesetResolver, {
+            baseOptions: { modelAssetPath: `https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task` },
+            runningMode: "VIDEO",
+            numFaces: 1
+        });
+        mulaKamera();
+    }
+
+    function mulaKamera() {
+        navigator.mediaDevices.getUserMedia({ video: true }).then((stream) => {
+            video.srcObject = stream;
+            video.addEventListener("loadeddata", ramalanWajah);
+            loading.style.display = "none";
+            paparkanSoalan();
+        });
+    }
+
+    async function ramalanWajah() {
+        let startTimeMs = performance.now();
+        const results = faceLandmarker.detectForVideo(video, startTimeMs);
+
+        if (results.faceLandmarks && results.faceLandmarks.length > 0) {
+            const landmarks = results.faceLandmarks[0];
+            
+            // Titik 33 (Mata Kanan dalam video mirrored) & 263 (Mata Kiri)
+            const mataKiri = landmarks[33]; 
+            const mataKanan = landmarks[263];
+
+            const bezaY = mataKiri.y - mataKanan.y;
+
+            if (bolehJawab) {
+                // SENSITIVITI: 0.04 (boleh diubah jika perlu)
+                if (bezaY > 0.04) { 
+                    uiIalah.classList.add("aktif-ialah");
+                    semakJawapan("ialah");
+                } else if (bezaY < -0.04) {
+                    uiAdalah.classList.add("aktif-adalah");
+                    semakJawapan("adalah");
+                } else {
+                    uiIalah.classList.remove("aktif-ialah");
+                    uiAdalah.classList.remove("aktif-adalah");
+                }
+            }
+        }
+        requestAnimationFrame(ramalanWajah);
+    }
+
+    // --- LOGIK GAME ---
+    function paparkanSoalan() {
+        const data = bankSoalan[indexSoalan];
+        ayatTeks.innerText = data.q;
+        penerangan.style.display = "none";
+        btnNext.style.display = "none";
+        maklumbalas.style.display = "none";
+        document.getElementById("skor-display").innerText = `Markah: ${skor}/${bankSoalan.length}`;
+        bolehJawab = true;
+    }
+
+    function semakJawapan(jawapanMurid) {
+        bolehJawab = false;
+        const jawapanBetul = bankSoalan[indexSoalan].a;
+
+        if (jawapanMurid === jawapanBetul) {
+            skor++;
+            maklumbalas.innerText = "✅ BETUL!";
+            maklumbalas.style.color = "#00B894";
+        } else {
+            maklumbalas.innerText = "❌ SALAH";
+            maklumbalas.style.color = "#D63031";
+        }
+
+        maklumbalas.style.display = "block";
+        penerangan.innerText = bankSoalan[indexSoalan].p;
+        penerangan.style.display = "block";
+        
+        // Elakkan murid 'trigger' soalan seterusnya terlalu cepat
+        setTimeout(() => {
+            btnNext.style.display = "inline-block";
+        }, 1000);
+    }
+
+    window.seterusnya = function() {
+        indexSoalan++;
+        if (indexSoalan < bankSoalan.length) {
+            paparkanSoalan();
+        } else {
+            ayatTeks.innerText = `Hebat! 🎉 Misi Tamat. Markah Akhir: ${skor}/${bankSoalan.length}`;
+            btnNext.style.display = "none";
+            penerangan.style.display = "none";
+        }
+    }
+
+    mulaAI();
+</script>
+</body>
+</html>
